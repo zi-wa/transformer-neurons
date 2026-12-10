@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Transformer Neurons</title>
+<style>
+:root {
+  --paper: #f2eee3;
+  --ink: #1c2230;
+  --red: #b8402a;
+  --blue: #2f5d9e;
+  --graphite: #8a8676;
+  --rule: #d9d3c3;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.4 Georgia, serif; color: var(--ink); background: var(--paper); overflow: hidden; }
+button, input { font: inherit; color: inherit; }
+i { font-style: italic; }
+.num { font-variant-numeric: tabular-nums lining-nums; }
+
+#view { position: fixed; inset: 0; }
+#view canvas { display: block; }
+#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.label { position: absolute; left: 0; top: 0; white-space: nowrap; font-size: 12px; color: var(--graphite); background: none; border: 0; padding: 0; }
+.label.word { pointer-events: auto; cursor: pointer; font-size: 13px; }
+.label.word:hover { color: var(--ink); }
+.label.word.on { color: var(--ink); font-weight: bold; }
+.label.word.gen { font-style: italic; }
+.label.guess { font-style: italic; }
+.label.guess.on { color: var(--ink); }
+.label.row { font-size: 11px; line-height: 13px; }
+.label .layer { font-style: italic; margin-right: 6px; }
+
+#top { position: fixed; left: 20px; right: 20px; top: 14px; display: flex; align-items: flex-start; gap: 24px; pointer-events: none; }
+#top > * { pointer-events: auto; }
+#title { margin: 0; font-size: 13px; font-weight: normal; white-space: nowrap; }
+#counts { margin-left: 8px; color: var(--graphite); }
+#entry { flex: none; }
+.prompt-row { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; }
+#prompt { width: 560px; padding: 3px 2px; border: 0; border-bottom: 1px solid var(--ink); background: none; font-size: 16px; }
+#prompt:focus { outline: none; border-bottom-width: 2px; padding-bottom: 2px; }
+#prompt.bad { border-bottom-color: var(--red); }
+.preset { border: 0; background: none; padding: 0; color: var(--graphite); cursor: pointer; font-size: 13px; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
+.preset:hover { color: var(--ink); }
+#status { height: 18px; margin-top: 4px; font-size: 13px; color: var(--red); white-space: nowrap; }
+#vocab { margin-top: 2px; font-size: 12px; color: var(--graphite); white-space: nowrap; }
+#views { margin-left: auto; display: flex; gap: 2px; border-bottom: 1px solid var(--rule); }
+#views button { border: 0; background: none; padding: 4px 10px 5px; cursor: pointer; color: var(--graphite); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+#views button.on { color: var(--ink); border-bottom-color: var(--ink); }
+#views kbd { font: 11px Georgia, serif; margin-right: 5px; }
+
+#legend { position: fixed; left: 20px; bottom: 16px; font-size: 12px; color: var(--graphite); line-height: 1.75; }
+#legend svg { vertical-align: middle; margin-right: 8px; }
+
+#info { position: fixed; right: 20px; top: 92px; width: 280px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--rule); font-size: 13px; }
+#info[hidden], #tip[hidden] { display: none; }
+#info h3 { margin: 0; font-size: 15px; font-weight: normal; }
+#info .where { margin: 2px 0 8px; color: var(--graphite); }
+#info table { border-collapse: collapse; width: 100%; }
+#info td { padding: 1px 0; }
+#info td.num { text-align: right; }
+#info .sub { margin: 10px 0 2px; color: var(--graphite); border-top: 1px solid var(--rule); padding-top: 6px; }
+.neg { color: var(--red); }
+
+#steps { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); text-align: center; }
+.step-row { display: flex; align-items: center; justify-content: center; gap: 12px; }
+#step { -webkit-appearance: none; appearance: none; width: 360px; height: 18px; margin: 0; background: none; cursor: pointer; }
+#step:focus { outline: none; }
+#step:disabled { cursor: default; opacity: 0.4; }
+#step::-webkit-slider-runnable-track { height: 1px; background: var(--ink); }
+#step::-webkit-slider-thumb { -webkit-appearance: none; width: 13px; height: 13px; margin-top: -6px; border-radius: 50%; background: var(--paper); border: 1.5px solid var(--ink); }
+#step:focus-visible::-webkit-slider-thumb { background: var(--ink); }
+#step::-moz-range-track { height: 1px; background: var(--ink); }
+#step::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; background: var(--paper); border: 1.5px solid var(--ink); }
+#step-count { width: 96px; text-align: left; font-size: 13px; color: var(--graphite); }
+#strip { margin-top: 4px; font-size: 14px; white-space: nowrap; }
+#strip .new { text-decoration: underline; text-underline-offset: 3px; }
+
+#tip { position: fixed; left: 0; top: 0; pointer-events: none; padding: 4px 8px; background: var(--paper); border: 1px solid var(--ink); font-size: 13px; white-space: nowrap; }
+#tip .where { color: var(--graphite); }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="labels"></div>
+<div id="top">
+  <div id="entry">
+    <h1 id="title">Transformer Neurons<span id="counts"></span></h1>
+    <div class="prompt-row">
+      <input id="prompt" spellcheck="false" autocomplete="off" aria-label="prompt">
+      <button class="preset" data-preset="0">story</button>
+      <button class="preset" data-preset="1">half</button>
+      <button class="preset" data-preset="2">&lt;bos&gt;</button>
+    </div>
+    <div id="status"></div>
+    <div id="vocab"></div>
+  </div>
+  <nav id="views">
+    <button data-view="diagram"><kbd>1</kbd>Diagram</button>
+    <button data-view="stack"><kbd>2</kbd>Stack</button>
+    <button data-view="tokens"><kbd>3</kbd>Tokens</button>
+  </nav>
+</div>
+<div id="legend">
+  <div><svg width="34" height="10"><line x1="1" y1="5" x2="15" y2="5" stroke="#1c2230"/><line x1="19" y1="5" x2="33" y2="5" stroke="#b8402a"/></svg>positive, negative</div>
+  <div><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="#2f5d9e"/></svg>attention weight</div>
+  <div><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="#1c2230" stroke-dasharray="4 3"/></svg>the two factors of a <i>q</i>&#8202;&#8901;&#8202;<i>k</i> term</div>
+  <div><svg width="34" height="10"><circle cx="5" cy="5" r="4" fill="#f2eee3" stroke="#1c2230"/><circle cx="17" cy="5" r="4" fill="#1c2230" fill-opacity="0.45" stroke="#1c2230"/><circle cx="29" cy="5" r="4" fill="#1c2230" stroke="#1c2230"/></svg>fill: activation</div>
+  <div><svg width="34" height="10"><path d="M2 9 C 4 -1, 30 -1, 32 9" fill="none" stroke="#8a8676"/></svg>output fed back as the next input</div>
+  <div><svg width="34" height="10"><line x1="1" y1="5" x2="10" y2="5" stroke="#1c2230" stroke-opacity="0.15"/><line x1="12" y1="5" x2="21" y2="5" stroke="#1c2230" stroke-opacity="0.45"/><line x1="23" y1="5" x2="33" y2="5" stroke="#1c2230"/></svg>line opacity: activation &times; weight</div>
+</div>
+<div id="steps">
+  <div class="step-row">
+    <input id="step" type="range" min="1" max="1" step="1" value="1" aria-label="generation step">
+    <span id="step-count"></span>
+  </div>
+  <div id="strip"></div>
+</div>
+<aside id="info" hidden></aside>
+<div id="tip" hidden></div>
+<!-- SCRIPTS -->
+</body>
+</html>

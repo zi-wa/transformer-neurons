@@ -1,0 +1,13 @@
+{
+  "name": "transformer-neurons",
+  "private": true,
+  "scripts": {
+    "build": "node build.js",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  },
+  "type": "module"
+}

@@ -16,7 +16,6 @@
 html, body { margin: 0; height: 100%; }
 body { font: 14px/1.4 Georgia, serif; color: var(--ink); background: var(--paper); overflow: hidden; }
 button, input { font: inherit; color: inherit; }
-i { font-style: italic; }
 .num { font-variant-numeric: tabular-nums lining-nums; }
 
 #view { position: fixed; inset: 0; }
@@ -51,7 +50,12 @@ i { font-style: italic; }
 #views kbd { font: 11px Georgia, serif; margin-right: 5px; }
 
 #legend { position: fixed; left: 20px; bottom: 16px; font-size: 12px; color: var(--graphite); line-height: 1.75; }
-#legend svg { vertical-align: middle; margin-right: 8px; }
+#legend svg { width: 34px; height: 10px; vertical-align: middle; margin-right: 8px; fill: none; stroke: var(--ink); }
+#legend .red { stroke: var(--red); }
+#legend .blue { stroke: var(--blue); }
+#legend .graphite { stroke: var(--graphite); }
+#legend circle { fill: var(--ink); }
+#legend circle:first-child { fill: var(--paper); }
 
 #info { position: fixed; right: 20px; top: 92px; width: 280px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--rule); font-size: 13px; }
 #info[hidden], #tip[hidden] { display: none; }
@@ -103,12 +107,12 @@ i { font-style: italic; }
   </nav>
 </div>
 <div id="legend">
-  <div><svg width="34" height="10"><line x1="1" y1="5" x2="15" y2="5" stroke="#1c2230"/><line x1="19" y1="5" x2="33" y2="5" stroke="#b8402a"/></svg>positive, negative</div>
-  <div><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="#2f5d9e"/></svg>attention weight</div>
-  <div><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="#1c2230" stroke-dasharray="4 3"/></svg>the two factors of a <i>q</i>&#8202;&#8901;&#8202;<i>k</i> term</div>
-  <div><svg width="34" height="10"><circle cx="5" cy="5" r="4" fill="#f2eee3" stroke="#1c2230"/><circle cx="17" cy="5" r="4" fill="#1c2230" fill-opacity="0.45" stroke="#1c2230"/><circle cx="29" cy="5" r="4" fill="#1c2230" stroke="#1c2230"/></svg>fill: activation</div>
-  <div><svg width="34" height="10"><path d="M2 9 C 4 -1, 30 -1, 32 9" fill="none" stroke="#8a8676"/></svg>output fed back as the next input</div>
-  <div><svg width="34" height="10"><line x1="1" y1="5" x2="10" y2="5" stroke="#1c2230" stroke-opacity="0.15"/><line x1="12" y1="5" x2="21" y2="5" stroke="#1c2230" stroke-opacity="0.45"/><line x1="23" y1="5" x2="33" y2="5" stroke="#1c2230"/></svg>line opacity: activation &times; weight</div>
+  <div><svg><line x1="1" y1="5" x2="15" y2="5"/><line x1="19" y1="5" x2="33" y2="5" class="red"/></svg>positive, negative</div>
+  <div><svg><line x1="1" y1="5" x2="33" y2="5" class="blue"/></svg>attention weight</div>
+  <div><svg><line x1="1" y1="5" x2="33" y2="5" stroke-dasharray="4 3"/></svg>the two factors of a <i>q</i>&#8202;&#8901;&#8202;<i>k</i> term</div>
+  <div><svg><circle cx="5" cy="5" r="4"/><circle cx="17" cy="5" r="4" fill-opacity="0.45"/><circle cx="29" cy="5" r="4"/></svg>fill: activation</div>
+  <div><svg><path d="M2 9 C 4 -1, 30 -1, 32 9" class="graphite"/></svg>output fed back as the next input</div>
+  <div><svg><line x1="1" y1="5" x2="10" y2="5" stroke-opacity="0.15"/><line x1="12" y1="5" x2="21" y2="5" stroke-opacity="0.45"/><line x1="23" y1="5" x2="33" y2="5"/></svg>line opacity: activation &times; weight</div>
 </div>
 <div id="steps">
   <div class="step-row">

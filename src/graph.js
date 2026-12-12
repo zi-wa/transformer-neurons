@@ -37,9 +37,9 @@ function rowReader(weights, fwd) {
       // slot j of head h: the weight token i gives token j and the scaled score it is the softmax of; slots past i
       // are masked and have no neuron
       case "weights": {
-        const slot = (u) => ({ h: Math.floor(u / cfg.t_max), j: u % cfg.t_max });
         const pick = (table) => Array.from({ length: row.width }, (_, u) => {
-          const { h, j } = slot(u);
+          const h = Math.floor(u / cfg.t_max);
+          const j = u % cfg.t_max;
           return j <= i ? table[h][i][j] : 0;
         });
         return { value: pick(L.attn), pre: pick(L.scores), bias: zeros(row.width) };
@@ -54,11 +54,10 @@ function rowReader(weights, fwd) {
       case "lnf": return { value: fwd.lnf[i], bias: t.lnf_b };
       case "logits": return { value: fwd.probs[i], pre: fwd.logits[i], bias: zeros(row.width) };
     }
-    throw new Error(`no data for row ${row.key}`);
   };
 }
 
-// Neurons and lines of the whole forward pass. Neuron id = sheet * perSheet + row.offset + unit; the masked
+// Neurons and lines of the whole forward pass. Neuron id = sheet * per_sheet + row.offset + unit; the masked
 // attention slots (key token after the query) keep their ids but are not `present`.
 // `pre` is what the incoming lines sum to (with the bias): the GELU input for MLP hidden, the logit for logits, the
 // score for an attention weight (its query lines only; the key lines repeat the same terms).
@@ -90,7 +89,7 @@ export function buildGraph(weights, fwd) {
     for (let i = 0; i < n_tok; i++) values.push(...read(row, i).value);
     return percentile(values, row.key === "hidden" ? FillPercentile.hidden : FillPercentile.other) || 1;
   });
-  const fillOf = (value, scale) => Math.sign(value) * Math.min(1, Math.abs(value) / scale) ** FillGamma;
+  const level = (value, row) => Math.min(1, Math.abs(value) / row_scale[row.index]) ** FillGamma;
 
   for (let i = 0; i < n_tok; i++) {
     for (const row of rows) {
@@ -103,7 +102,7 @@ export function buildGraph(weights, fwd) {
         neurons.value[n] = value[u];
         neurons.pre[n] = pre ? pre[u] : value[u];
         neurons.bias[n] = bias[u];
-        neurons.fill[n] = fillOf(value[u], row_scale[row.index]);
+        neurons.fill[n] = Math.sign(value[u]) * level(value[u], row);
         neurons.present[n] = row.key !== "weights" || u % cfg.t_max <= i;
         present_by_sheet[i] += neurons.present[n];
       }
@@ -117,19 +116,20 @@ export function buildGraph(weights, fwd) {
   const groups = [];
   const strength = [];
   const group_index = new Map();
-  const add = (kind, source, target, value, fixed_strength) => {
+  // A line without a strength of its own is scaled against the others between the same two rows, once all are in.
+  const add = (kind, source, target, value, own_strength) => {
     from.push(source);
     to.push(target);
     values.push(value);
     kinds.push(kind);
-    if (fixed_strength === undefined) {
+    if (own_strength === undefined) {
       const key = `${neurons.row[source]}>${neurons.row[target]}`;
       if (!group_index.has(key)) group_index.set(key, group_index.size);
       groups.push(group_index.get(key));
       strength.push(0);
     } else {
       groups.push(-1);
-      strength.push(fixed_strength);
+      strength.push(own_strength);
     }
   };
   const dense = (i, src, targets, src_values, weight) => {
@@ -146,7 +146,7 @@ export function buildGraph(weights, fwd) {
     const shown = kind === Kind.norm ? dst : src;
     for (let u = 0; u < dst.width; u++) {
       const carried = neurons.value[id(i, shown, u)];
-      add(kind, id(i, src, u), id(i, dst, u), carried, Math.min(1, Math.abs(carried) / row_scale[shown.index]) ** FillGamma);
+      add(kind, id(i, src, u), id(i, dst, u), carried, level(carried, shown));
     }
   };
 
@@ -208,9 +208,7 @@ export function buildGraph(weights, fwd) {
     cfg,
     n_tok,
     rows,
-    perSheet: per_sheet,
-    presentBySheet: present_by_sheet,
-    rowScale: row_scale,
+    present_by_sheet,
     neurons,
     lines: {
       count: from.length,
@@ -220,6 +218,6 @@ export function buildGraph(weights, fwd) {
       strength: Float64Array.from(strength),
       kind: Uint8Array.from(kinds),
     },
-    id: (sheet, row, unit) => sheet * per_sheet + rows[row].offset + unit,
+    id,
   };
 }

@@ -3,12 +3,13 @@ import * as THREE from "three";
 const Gap = 1;
 const point = new THREE.Vector3();
 
-// DOM labels pinned to world points: `anchor` puts the label before (left of), after, above or below its point. Each frame they are placed in priority order and a label that would overlap
-// one already placed is hidden, so the selected sheet always keeps its words.
+// DOM labels pinned to world points: `anchor` puts the label before (left of), after, above or below its point.
+// Each frame they are placed in priority order and a label that would overlap one already placed is hidden, so the
+// selected sheet always keeps its words.
 export function createLabels(overlay) {
   let items = [];
 
-  const add = ({ html, position, anchor, className, priority = 0, sheet = -1, onClick }) => {
+  const add = ({ html, position, anchor, className, priority, sheet, onClick }) => {
     const el = document.createElement(onClick ? "button" : "div");
     el.className = `label ${className}`;
     el.innerHTML = html;

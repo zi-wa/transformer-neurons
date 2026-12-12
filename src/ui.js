@@ -1,7 +1,9 @@
 const InfoRows = 8;
 
-const fmt = (value) => (value < 0 ? "−" : "") + Math.abs(value).toFixed(3);
-const signed = (value) => `<span class="num${value < 0 ? " neg" : ""}">${value < 0 ? "−" : "+"}${Math.abs(value).toFixed(3)}</span>`;
+// What `pre` is on the rows whose value is a function of it.
+const PreLabel = { hidden: "GELU of", weights: "softmax of", logits: "logit" };
+
+const fmt = (value, plus = "") => (value < 0 ? "−" : plus) + Math.abs(value).toFixed(3);
 
 export function escapeHtml(text) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -101,11 +103,10 @@ export function createUi({ presets, vocab, onPrompt, onView, onPick, onStep, onS
       const { neurons, rows } = graph;
       const row = rows[neurons.row[n]];
       const { what, where } = neuronName(graph, tokens, n);
-      const lines = [`<tr><td>value</td><td class="num">${fmt(neurons.value[n])}</td></tr>`];
-      if (row.key === "hidden") lines.push(`<tr><td>GELU of</td><td class="num">${fmt(neurons.pre[n])}</td></tr>`);
-      if (row.key === "weights") lines.push(`<tr><td>softmax of</td><td class="num">${fmt(neurons.pre[n])}</td></tr>`);
-      if (row.key === "logits") lines.push(`<tr><td>logit</td><td class="num">${fmt(neurons.pre[n])}</td></tr>`);
-      lines.push(`<tr><td>bias</td><td class="num">${fmt(neurons.bias[n])}</td></tr>`);
+      const facts = [["value", neurons.value[n]]];
+      if (row.key in PreLabel) facts.push([PreLabel[row.key], neurons.pre[n]]);
+      facts.push(["bias", neurons.bias[n]]);
+      const own = facts.map(([label, value]) => `<tr><td>${label}</td><td class="num">${fmt(value)}</td></tr>`);
       const top = incoming.sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).slice(0, InfoRows);
       const heading = row.key.startsWith("ln") ? `input, normalized with the other ${graph.cfg.d_model - 1} of its row`
         : row.key === "weights" ? `largest of ${incoming.length} terms <i>q</i><sub>d</sub><i>k</i><sub>d</sub> / √${graph.cfg.d_head}`
@@ -115,11 +116,11 @@ export function createUi({ presets, vocab, onPrompt, onView, onPick, onStep, onS
         return `<i>q</i><sub>${d}</sub><i>k</i><sub>${d}</sub>`;
       };
       const sources = top.map((line) => {
-        const source = row.key === "weights" ? { what: term(line.from) } : neuronName(graph, tokens, line.from);
+        const source = row.key === "weights" ? term(line.from) : neuronName(graph, tokens, line.from).what;
         const from_sheet = neurons.sheet[line.from] !== neurons.sheet[n] ? ` <span class="where">(token ${neurons.sheet[line.from]})</span>` : "";
-        return `<tr><td>${source.what}${from_sheet}</td><td class="num">${signed(line.value)}</td></tr>`;
+        return `<tr><td>${source}${from_sheet}</td><td class="num${line.value < 0 ? " neg" : ""}">${fmt(line.value, "+")}</td></tr>`;
       });
-      info.innerHTML = `<h3>${what}</h3><p class="where">${where}</p><table>${lines.join("")}</table>`
+      info.innerHTML = `<h3>${what}</h3><p class="where">${where}</p><table>${own.join("")}</table>`
         + (incoming.length ? `<p class="sub">${heading}</p><table>${sources.join("")}</table>` : "");
       info.hidden = false;
     },

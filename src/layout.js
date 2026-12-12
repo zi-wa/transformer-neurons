@@ -1,7 +1,7 @@
 import { sheetRows } from "./rows.js";
 
 // World units: neurons 1 apart in x, rows stacked in y, one sheet per token in z (last token in front).
-export const Spacing = {
+const Spacing = {
   sheet: 8,
   branch: 20,
   head_gap: 0.6,
@@ -41,7 +41,6 @@ function rowStart(row, spans) {
     case "hidden": return b;
     case "ln2": case "mlp": return b + (spans.hidden - spans.ln2) / 2;
   }
-  throw new Error(`no place for row ${row.key}`);
 }
 
 export function buildLayout(cfg, n_tok) {
@@ -61,7 +60,6 @@ export function buildLayout(cfg, n_tok) {
   const max_x = Math.max(...placed.map((row) => row.xs[row.width - 1]));
   return {
     rows: placed,
-    n_tok,
     sheetZ,
     position: (sheet, row, unit) => [placed[row].xs[unit], placed[row].y, sheetZ(sheet)],
     bounds: { min: [min_x, 0, 0], max: [max_x, y, sheetZ(n_tok - 1)] },

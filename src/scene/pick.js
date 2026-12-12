@@ -27,8 +27,3 @@ export function pickNeuron(positions, camera, width, height, px, py, hidden) {
   }
   return best;
 }
-
-export function screenOf(position, camera, width, height) {
-  const v = new THREE.Vector3(...position).project(camera);
-  return { x: (v.x + 1) * width / 2, y: (1 - v.y) * height / 2, visible: v.z < 1 };
-}

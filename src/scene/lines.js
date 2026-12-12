@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { Kind } from "../graph.js";
+import { findRow } from "../rows.js";
 import { SheetFog } from "./uniforms.js";
 
 // Opacity = peak * strength^gamma; dense maps are many and overlap, so they start fainter, and the key lines, which
@@ -16,7 +17,7 @@ const Opacity = {
 };
 const Dashed = new Set([Kind.query, Kind.key]);
 const Blue = new Set([Kind.attn, Kind.gate]);
-export const MinOpacity = 0.04;
+const MinOpacity = 0.04;
 const Style = { ink: 0, red: 1, blue: 2, graphite: 3 };
 
 const Vertex = /* glsl */ `
@@ -95,17 +96,13 @@ function segments(shared, list, defines) {
     alpha.fill(seg.alpha, s * 2, s * 2 + 2);
     sheet.fill(seg.sheet, s * 2, s * 2 + 2);
     top.fill(seg.top ?? Math.max(seg.a[1], seg.b[1]), s * 2, s * 2 + 2);
-    dash[s * 2] = seg.dash ?? 0;
-    dash[s * 2 + 1] = dash[s * 2] + Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1], seg.b[2] - seg.a[2]);
+    dash[s * 2 + 1] = Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1], seg.b[2] - seg.a[2]);
   });
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
   geometry.setAttribute("aEnds", new THREE.BufferAttribute(ends, 2));
-  geometry.setAttribute("aStyle", new THREE.BufferAttribute(style, 1));
-  geometry.setAttribute("aAlpha", new THREE.BufferAttribute(alpha, 1));
-  geometry.setAttribute("aSheet", new THREE.BufferAttribute(sheet, 1));
-  geometry.setAttribute("aTopY", new THREE.BufferAttribute(top, 1));
-  geometry.setAttribute("aDash", new THREE.BufferAttribute(dash, 1));
+  const scalars = { aStyle: style, aAlpha: alpha, aSheet: sheet, aTopY: top, aDash: dash };
+  for (const [name, values] of Object.entries(scalars)) geometry.setAttribute(name, new THREE.BufferAttribute(values, 1));
   const material = new THREE.ShaderMaterial({
     vertexShader: Vertex,
     fragmentShader: Fragment,
@@ -119,8 +116,6 @@ function segments(shared, list, defines) {
   object.renderOrder = 1;
   return object;
 }
-
-const opacityOf = ({ peak, gamma }, strength) => peak * strength ** gamma;
 
 // The generated word fed back, as the classic recurrent loop around the outside of the sheet: up from the winning
 // next-word neuron, out past the left edge (and the row names there) at `left`, down to below the input row while
@@ -151,15 +146,16 @@ function fedBack(a, b, left) {
 
 // Every line of the graph bright enough to see (the two factor lines of each q.k term dashed) and the fed-back
 // curve of every generated token, from `prompt_length` on.
-export function createLines(graph, fwd, positions, shared, prompt_length) {
+export function createLines(graph, layout, ids, shared, prompt_length) {
   const { lines, neurons } = graph;
-  const at = (n) => [positions[n * 3], positions[n * 3 + 1], positions[n * 3 + 2]];
+  const at = (n) => layout.position(neurons.sheet[n], neurons.row[n], neurons.unit[n]);
   const solid = [];
   const dashed = [];
   const drawn_by_sheet = new Array(graph.n_tok).fill(0);
   for (let n = 0; n < lines.count; n++) {
     const kind = lines.kind[n];
-    const alpha = opacityOf(Opacity[kind], lines.strength[n]);
+    const { peak, gamma } = Opacity[kind];
+    const alpha = peak * lines.strength[n] ** gamma;
     if (alpha < MinOpacity) continue;
     const from = lines.from[n];
     const to = lines.to[n];
@@ -170,15 +166,12 @@ export function createLines(graph, fwd, positions, shared, prompt_length) {
       style: Blue.has(kind) ? Style.blue : lines.value[n] < 0 ? Style.red : Style.ink,
     });
   }
-  const tok = graph.rows.find((row) => row.key === "tok");
-  const logits = graph.rows.find((row) => row.key === "logits");
-  let left = Infinity;
-  for (let n = 0; n < graph.perSheet; n++) left = Math.min(left, positions[n * 3]);
-  left -= FedBack.margin;
+  const tok = findRow(graph.rows, "tok");
+  const logits = findRow(graph.rows, "logits");
+  const left = layout.bounds.min[0] - FedBack.margin;
   for (let p = prompt_length; p < graph.n_tok; p++) {
-    const word = fwd.ids[p];
-    const from = graph.id(p - 1, logits.index, word);
-    const to = graph.id(p, tok.index, word);
+    const from = graph.id(p - 1, logits, ids[p]);
+    const to = graph.id(p, tok, ids[p]);
     const points = fedBack(at(from), at(to), left);
     const top = at(to)[1];
     for (let k = 1; k < points.length; k++) {
@@ -191,5 +184,5 @@ export function createLines(graph, fwd, positions, shared, prompt_length) {
     child.geometry.dispose();
     child.material.dispose();
   });
-  return { group, drawnBySheet: drawn_by_sheet, dispose };
+  return { group, drawn_by_sheet, dispose };
 }

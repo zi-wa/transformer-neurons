@@ -98,7 +98,7 @@ export function createStage(container, shared) {
       extent.back = Math.max(extent.back, p.dot(back));
     }
     const dist = Math.max(extent.up / free_h, extent.right / free_w / camera.aspect) / half_tan + extent.back;
-    return { target, position: target.clone().addScaledVector(back, dist), back };
+    return { target, position: target.clone().addScaledVector(back, dist) };
   };
 
   // Camera and fog for a view of the first `shown` sheets; fog counts in world z behind the selected sheet.
@@ -153,5 +153,5 @@ export function createStage(container, shared) {
 
   window.addEventListener("resize", resize);
   resize();
-  return { renderer, scene, camera, controls, setFloor, goTo, step, moving: () => move !== null };
+  return { renderer, scene, camera, setFloor, goTo, step, moving: () => move !== null };
 }

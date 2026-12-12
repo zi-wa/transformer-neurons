@@ -1,7 +1,5 @@
-// Headless Chrome or Edge over the DevTools protocol, no npm packages. Loads the built page from disk, checks that
-// it draws and reacts, saves 1440 x 900 shots of the three views, a trace and a mid-sweep frame to shots/, drags the
-// generation slider on the story and <bos> prompts (shots gen-*.png, plus the last step at 1366 x 768), and logs the
-// frame time with 21 and 24 sheets. Fails on any console error, uncaught exception or network request.
+// Loads the built page in headless Chrome or Edge over the DevTools protocol, works every control, saves the shots to
+// shots/ and logs the frame time. Fails on any console error, uncaught exception or network request.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,16 +9,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const Root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ShotDir = path.join(Root, "shots");
 const Page = pathToFileURL(path.join(Root, "index.html")).href;
+const Paper = [242, 238, 227];
 const LongPrompt = "the red cat sat . the blue fox ran . the green owl swam . the cat is red .";
 
 function findBrowser() {
   const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LocalAppData].filter(Boolean);
-  const candidates = [];
-  for (const tail of ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"]) {
-    for (const root of roots) candidates.push(path.join(root, tail));
-  }
-  candidates.push("/usr/bin/google-chrome", "/usr/bin/chromium");
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+  return ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"]
+    .flatMap((tail) => roots.map((root) => path.join(root, tail)))
+    .find((candidate) => fs.existsSync(candidate));
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,20 +49,21 @@ function cdp(socket) {
   const waiting = new Map();
   const errors = [];
   const requests = [];
-  socket.onmessage = (message) => {
-    const data = JSON.parse(message.data);
-    if (data.id && waiting.has(data.id)) {
-      const { resolve, reject } = waiting.get(data.id);
-      waiting.delete(data.id);
-      data.error ? reject(new Error(data.error.message)) : resolve(data.result);
-    } else if (data.method === "Runtime.exceptionThrown") {
-      errors.push(data.params.exceptionDetails.exception?.description ?? data.params.exceptionDetails.text);
-    } else if (data.method === "Runtime.consoleAPICalled" && (data.params.type === "error" || data.params.type === "warning")) {
-      errors.push(data.params.args.map((arg) => arg.value ?? arg.description).join(" "));
-    } else if (data.method === "Log.entryAdded" && data.params.entry.level === "error") {
-      errors.push(data.params.entry.text);
-    } else if (data.method === "Network.requestWillBeSent") {
-      requests.push(data.params.request.url);
+  socket.onmessage = (event) => {
+    const { id, error, result, method, params } = JSON.parse(event.data);
+    if (waiting.has(id)) {
+      const { resolve, reject } = waiting.get(id);
+      waiting.delete(id);
+      if (error) reject(new Error(error.message));
+      else resolve(result);
+    } else if (method === "Runtime.exceptionThrown") {
+      errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+    } else if (method === "Runtime.consoleAPICalled" && (params.type === "error" || params.type === "warning")) {
+      errors.push(params.args.map((arg) => arg.value ?? arg.description).join(" "));
+    } else if (method === "Log.entryAdded" && params.entry.level === "error") {
+      errors.push(params.entry.text);
+    } else if (method === "Network.requestWillBeSent") {
+      requests.push(params.request.url);
     }
   };
   const send = (method, params = {}) => new Promise((resolve, reject) => {
@@ -75,11 +72,65 @@ function cdp(socket) {
     socket.send(JSON.stringify({ id: next_id, method, params }));
   });
   const evaluate = async (expression) => {
-    const result = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? "evaluate failed");
-    return result.result.value;
+    const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? "evaluate failed");
+    return result.value;
   };
   return { send, evaluate, errors, requests };
+}
+
+// Runs in the page, on top of the `tn` object src/main.js leaves there.
+function installHelpers(paper) {
+  const { state, shared, stage } = window.tn;
+  Object.assign(window.tn, {
+    moving: () => stage.moving() || state.sweep_start !== null,
+    traced: () => shared.uTrace.value,
+
+    // Types a prompt and tells whether the page took it.
+    type(text) {
+      const prompt = document.getElementById("prompt");
+      prompt.value = text;
+      prompt.dispatchEvent(new Event("input"));
+      return document.getElementById("status").textContent === "";
+    },
+
+    // The largest neuron of a row on the selected sheet and where it is on screen.
+    strongest(key, layer) {
+      const { graph, layout, selected } = state;
+      const { value, present, unit } = graph.neurons;
+      const row = graph.rows.find((r) => r.key === key && r.layer === layer);
+      const n = Array.from({ length: row.width }, (_, u) => graph.id(selected, row, u))
+        .filter((id) => present[id])
+        .reduce((best, id) => (Math.abs(value[id]) > Math.abs(value[best]) ? id : best));
+      const at = stage.camera.position.clone().set(...layout.position(selected, row.index, unit[n])).project(stage.camera);
+      return { n, x: (at.x + 1) * innerWidth / 2, y: (1 - at.y) * innerHeight / 2 };
+    },
+
+    // Renders a frame and reads it back in the same task, before the buffer is cleared.
+    pixels() {
+      stage.step(performance.now());
+      const gl = stage.renderer.getContext();
+      const { drawingBufferWidth: w, drawingBufferHeight: h } = gl;
+      const rgba = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      let inked = 0;
+      for (let p = 0; p < rgba.length; p += 4) if (paper.some((level, c) => rgba[p + c] !== level)) inked += 1;
+      return { inked, total: w * h, corner: [...rgba.slice(0, 3)] };
+    },
+
+    frameTimes: (ms) => new Promise((resolve) => {
+      const times = [];
+      const start = performance.now();
+      let last = start;
+      const tick = (now) => {
+        times.push(now - last);
+        last = now;
+        if (now - start < ms) requestAnimationFrame(tick);
+        else resolve(times);
+      };
+      requestAnimationFrame(tick);
+    }),
+  });
 }
 
 async function screenshot(page, name) {
@@ -88,20 +139,31 @@ async function screenshot(page, name) {
 }
 
 async function settle(page) {
-  for (let tries = 0; tries < 100 && await page.evaluate("window.tn.moving()"); tries++) await sleep(100);
+  for (let tries = 0; tries < 100 && await page.evaluate("tn.moving()"); tries++) await sleep(100);
   await sleep(300);
 }
 
+const mouse = (page, type, x, y, more = {}) => page.send("Input.dispatchMouseEvent", { type, x, y, ...more });
+const parkMouse = (page) => mouse(page, "mouseMoved", 1400, 880);
+
 async function click(page, x, y) {
-  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
-    await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
-  }
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await mouse(page, type, x, y, { button: "left", clickCount: 1 });
   await sleep(100);
 }
 
 async function key(page, name, code) {
   for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: name, code });
   await sleep(50);
+}
+
+async function openView(page, digit) {
+  await key(page, digit, `Digit${digit}`);
+  await settle(page);
+}
+
+async function resize(page, width, height) {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  await page.evaluate("window.dispatchEvent(new Event('resize'))");
 }
 
 // Drags the slider thumb from its value to `step`, the way a hand would.
@@ -113,13 +175,13 @@ async function dragSlider(page, step) {
   })()`);
   const thumb = 13;
   const x = (value) => at.left + thumb / 2 + ((value - at.min) / (at.max - at.min)) * (at.width - thumb);
-  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x(at.value), y: at.y });
-  await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: x(at.value), y: at.y, button: "left", buttons: 1, clickCount: 1 });
+  await mouse(page, "mouseMoved", x(at.value), at.y);
+  await mouse(page, "mousePressed", x(at.value), at.y, { button: "left", buttons: 1, clickCount: 1 });
   for (let k = 1; k <= 4; k++) {
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x(at.value + (step - at.value) * k / 4), y: at.y, button: "left", buttons: 1 });
+    await mouse(page, "mouseMoved", x(at.value + (step - at.value) * k / 4), at.y, { button: "left", buttons: 1 });
     await sleep(30);
   }
-  await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x(step), y: at.y, button: "left", clickCount: 1 });
+  await mouse(page, "mouseReleased", x(step), at.y, { button: "left", clickCount: 1 });
   await sleep(80);
 }
 
@@ -127,7 +189,7 @@ async function dragSlider(page, step) {
 // word k waits for the sweep, then matches the word written above the front sheet. Saves a shot per step.
 async function walkSteps(page, check, name, steps, view) {
   const strip = `(() => {
-    const s = window.tn.state;
+    const s = tn.state;
     const newest = document.querySelector("#strip i.new");
     return { step: s.step, shown: s.shown, prompt: s.prompt_length, selected: s.selected,
       count: document.getElementById("step-count").textContent, italic: document.querySelectorAll("#strip i").length,
@@ -139,223 +201,205 @@ async function walkSteps(page, check, name, steps, view) {
     const early = await page.evaluate(strip);
     const ok = early.step === step && early.shown === early.prompt + step - 1 && early.selected === early.shown - 1
       && early.count.startsWith(`step ${step} of`) && early.italic === step;
-    check(`${name}: the slider at step ${step} shows ${step - 1} generated sheets and selects the front one`, ok, JSON.stringify(early));
-    check(`${name}: at step ${step} word ${step} waits for the sweep`, !early.visible, JSON.stringify(early));
+    check(`${name}: the slider at step ${step} shows ${step - 1} generated sheets and selects the front one`, ok, early);
+    check(`${name}: at step ${step} word ${step} waits for the sweep`, !early.visible, early);
     await settle(page);
     const late = await page.evaluate(strip);
-    check(`${name}: at step ${step} the underlined word is the word above the front sheet`, late.visible && late.newest === late.above,
-      JSON.stringify(late));
+    check(`${name}: at step ${step} the underlined word is the word above the front sheet`, late.visible && late.newest === late.above, late);
     await screenshot(page, `gen-${name === "<bos>" ? "bos" : name}-${view}-${step}.png`);
   }
 }
 
 // Neurons on the first n sheets: 552 fixed per sheet, plus one attention neuron per head, layer and visible token.
-const neuronsOf = (n) => n * 552 + 2 * 2 * n * (n + 1) / 2;
+const neuronsOf = (n) => `${(n * 552 + 2 * 2 * n * (n + 1) / 2).toLocaleString("en-US")} neurons`;
 
-function logFrames(label, times) {
-  const sorted = [...times].sort((a, b) => a - b);
+async function logFrames(page, label) {
+  const times = (await page.evaluate("tn.frameTimes(3000)")).sort((a, b) => a - b);
   const mean = times.reduce((sum, t) => sum + t, 0) / times.length;
-  console.log(`${label}: ${(1000 / mean).toFixed(1)} fps, mean frame ${mean.toFixed(2)} ms, p95 ${sorted[Math.floor(0.95 * (sorted.length - 1))].toFixed(2)} ms`);
+  const p95 = times[Math.floor(0.95 * (times.length - 1))];
+  console.log(`${label}: ${(1000 / mean).toFixed(1)} fps, mean frame ${mean.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms`);
+}
+
+async function checkFirstSweep(page, check) {
+  check("page loads with the first preset at step 1", await page.evaluate("tn.state.shown === 14"));
+  console.log(`renderer: ${await page.evaluate(`(() => {
+    const gl = tn.stage.renderer.getContext();
+    return gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL);
+  })()`)}`);
+  await sleep(1200);
+  await screenshot(page, "sweep.png");
+  check("the sweep is still under way in its shot", await page.evaluate("tn.shared.uFront.value < 1e5"));
+  await settle(page);
+  const { inked, total, corner } = await page.evaluate("tn.pixels()");
+  check("the canvas is not blank", inked > total * 0.02, `${inked} of ${total} pixels inked`);
+  check("the background is exactly the paper color", corner.join() === Paper.join(), corner.join());
+  await screenshot(page, "stack.png");
+}
+
+// Clicks the largest neuron of a row and saves a shot of its trace.
+async function traceStrongest(page, row, layer, shot) {
+  const target = await page.evaluate(`tn.strongest("${row}", ${layer})`);
+  await click(page, target.x, target.y);
+  await parkMouse(page);
+  await sleep(200);
+  await screenshot(page, shot);
+  return { ...target, traced: await page.evaluate("tn.traced()") };
+}
+
+async function checkTraces(page, check) {
+  await openView(page, "1");
+  check("key 1 opens the Diagram view", await page.evaluate("tn.state.view === 'diagram'"));
+  await screenshot(page, "diagram.png");
+
+  const sources = `document.querySelectorAll("#info table")[1].rows.length`;
+  const hidden = await traceStrongest(page, "hidden", 1, "trace.png");
+  check("clicking an MLP hidden neuron traces it", hidden.traced === hidden.n, hidden);
+  check("the info panel lists its incoming lines", await page.evaluate(`!document.getElementById("info").hidden && ${sources} === 8`));
+  await key(page, "Escape", "Escape");
+
+  const q = await traceStrongest(page, "q", 0, "trace-q.png");
+  check("clicking a q neuron traces it", q.traced === q.n, q);
+  await key(page, "Escape", "Escape");
+
+  const weight = await traceStrongest(page, "weights", 0, "trace-attention.png");
+  const panel = await page.evaluate(`document.getElementById("info").textContent`);
+  check("an attention neuron's panel shows its score and its 8 terms",
+    weight.traced === weight.n && panel.includes("softmax of") && await page.evaluate(`${sources} === 8`), panel);
+  await key(page, "Escape", "Escape");
+  check("Escape clears the trace", await page.evaluate(`tn.traced() === -1 && document.getElementById("info").hidden`));
+
+  await mouse(page, "mouseMoved", hidden.x, hidden.y);
+  await sleep(150);
+  check("hovering a neuron shows its name and value",
+    await page.evaluate(`!document.getElementById("tip").hidden && document.getElementById("tip").textContent.includes("MLP hidden")`));
+  await parkMouse(page);
+}
+
+async function checkSelection(page, check) {
+  await key(page, "ArrowLeft", "ArrowLeft");
+  check("Left selects the previous token", await page.evaluate("tn.state.selected === 12"));
+  await key(page, "ArrowRight", "ArrowRight");
+  check("Right selects the next token", await page.evaluate("tn.state.selected === 13"));
+
+  await openView(page, "3");
+  check("key 3 opens the Tokens view", await page.evaluate("tn.state.view === 'tokens'"));
+  await screenshot(page, "tokens.png");
+  const fox = await page.evaluate(`(() => {
+    const el = [...document.querySelectorAll(".label.word")].find((label) => label.textContent === "fox");
+    const box = el.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  await click(page, fox.x, fox.y);
+  check("clicking a word under a sheet selects it", await page.evaluate("tn.state.selected === 8"));
+}
+
+async function checkStory(page, check) {
+  const counts = () => page.evaluate(`document.getElementById("counts").textContent`);
+  await openView(page, "2");
+  const steps = await page.evaluate(`document.getElementById("step").max`);
+  check("the story prompt takes 11 steps", steps === "11", steps);
+  const prompt_counts = await counts();
+  await walkSteps(page, check, "story", [2, 5], "stack");
+  const mid_counts = await counts();
+  check("the header counts follow the step", mid_counts !== prompt_counts && mid_counts.includes(neuronsOf(18)), mid_counts);
+  await openView(page, "1");
+  await screenshot(page, "gen-story-diagram-mid.png");
+  await openView(page, "3");
+  await screenshot(page, "gen-story-tokens-mid.png");
+  await walkSteps(page, check, "story", [11], "tokens");
+  await openView(page, "2");
+  await screenshot(page, "gen-story-stack-last.png");
+  check("the last step shows all 24 sheets", (await counts()).includes(neuronsOf(24)));
+
+  await key(page, " ", "Space");
+  check("Space replays the sweep of the current step only", await page.evaluate("tn.shared.uSweepFrom.value === 23 && tn.moving()"));
+  await settle(page);
+  await dragSlider(page, 3);
+  check("moving back hides sheets without a sweep", await page.evaluate("tn.state.shown === 16 && tn.shared.uFront.value === 1e6"));
+  await dragSlider(page, 11);
+  await settle(page);
+
+  for (const [width, height] of [[1440, 900], [1366, 768]]) {
+    await resize(page, width, height);
+    await sleep(300);
+    const fit = await page.evaluate(`(() => {
+      const strip = document.getElementById("steps").getBoundingClientRect();
+      return { left: strip.left, right: strip.right, legend: document.getElementById("legend").getBoundingClientRect().right };
+    })()`);
+    check(`at ${width} px the 24-token strip fits beside the legend`, fit.left > fit.legend + 8 && fit.right < width - 8, fit);
+    await screenshot(page, `gen-story-last-${width}.png`);
+  }
+  await resize(page, 1440, 900);
+}
+
+async function checkPrompts(page, check) {
+  check("unknown words are listed and nothing is rebuilt", await page.evaluate(`(() => {
+    const before = tn.state.graph;
+    return !tn.type("the purple cat") && tn.state.graph === before && document.getElementById("status").textContent.includes("purple");
+  })()`));
+  check("prompts over 24 tokens are refused", await page.evaluate(`!tn.type("the red cat sat . ".repeat(5))`));
+  check("the <bos> preset starts at one sheet, step 1 of 24", await page.evaluate(`tn.type("<bos>") && tn.state.shown === 1
+    && document.getElementById("step-count").textContent === "step 1 of 24"`));
+  await settle(page);
+  await walkSteps(page, check, "<bos>", [4, 11], "stack");
+  await openView(page, "3");
+  await screenshot(page, "gen-bos-tokens-mid.png");
+  await walkSteps(page, check, "<bos>", [24], "tokens");
+  await openView(page, "2");
+  await screenshot(page, "gen-bos-stack-last.png");
+  await logFrames(page, "24 tokens, Stack view");
+
+  check("a 21-token prompt builds", await page.evaluate(`tn.type("${LongPrompt}") && tn.state.shown === 21`));
+  await settle(page);
+  await screenshot(page, "stack-21.png");
+  await logFrames(page, "21 tokens, Stack view");
+  await openView(page, "3");
+  await screenshot(page, "tokens-21.png");
 }
 
 async function main() {
   const executable = findBrowser();
   if (!executable) {
-    console.log("SKIP  no Chrome or Edge found");
+    console.log("smoke test skipped: no Chrome or Edge found");
     return;
   }
   fs.mkdirSync(ShotDir, { recursive: true });
   const { browser, profile, socket } = await startBrowser(executable);
   const page = cdp(socket);
-  const checks = [];
-  const check = (name, ok, detail = "") => checks.push({ name, ok: Boolean(ok), detail });
+  let passed = 0;
+  let failed = 0;
+  const check = (name, ok, detail = "") => {
+    if (ok) {
+      passed += 1;
+      return;
+    }
+    failed += 1;
+    console.log("failed:", name, detail);
+  };
   try {
-    await page.send("Page.enable");
-    await page.send("Runtime.enable");
-    await page.send("Log.enable");
-    await page.send("Network.enable");
+    for (const domain of ["Page", "Runtime", "Log", "Network"]) await page.send(`${domain}.enable`);
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.send("Page.navigate", { url: Page });
     await sleep(1500);
-    check("page loads with the first preset at step 1", await page.evaluate("!!(window.tn && window.tn.state.graph && window.tn.state.shown === 14)"));
-    const gpu = await page.evaluate(`(() => {
-      const gl = document.querySelector("canvas").getContext("webgl2");
-      const ext = gl.getExtension("WEBGL_debug_renderer_info");
-      return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "unknown";
-    })()`);
-    console.log(`renderer: ${gpu}`);
+    await page.evaluate(`(${installHelpers})(${JSON.stringify(Paper)})`);
 
-    await sleep(1200);
-    await screenshot(page, "sweep.png");
-    check("the sweep front is mid-way about 1.2 s after load", await page.evaluate("window.tn.shared.uFront.value < 1e5"));
-    await settle(page);
-    const pixels = await page.evaluate("window.tn.pixels()");
-    check("the canvas is not blank", pixels.inked > pixels.total * 0.02, `${pixels.inked} of ${pixels.total} pixels inked`);
-    check("the background is exactly the paper color", pixels.corner.join() === "242,238,227", pixels.corner.join());
-    await screenshot(page, "stack.png");
+    await checkFirstSweep(page, check);
+    await checkTraces(page, check);
+    await checkSelection(page, check);
+    await checkStory(page, check);
+    await checkPrompts(page, check);
 
-    await key(page, "1", "Digit1");
-    await settle(page);
-    check("key 1 opens the Diagram view", await page.evaluate("window.tn.state.view === 'diagram'"));
-    await screenshot(page, "diagram.png");
-
-    const target = await page.evaluate(`(() => {
-      const { graph, selected } = window.tn.state;
-      let best = -1;
-      for (let u = 0; u < 64; u++) {
-        const n = window.tn.find("hidden", 1, selected, u);
-        if (best < 0 || Math.abs(graph.neurons.value[n]) > Math.abs(graph.neurons.value[best])) best = n;
-      }
-      return { n: best, at: window.tn.screenOf(best) };
-    })()`);
-    await click(page, target.at.x, target.at.y);
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1400, y: 880 });
-    check("clicking an MLP hidden neuron traces it", await page.evaluate(`window.tn.state.trace === ${target.n}`),
-      await page.evaluate("String(window.tn.state.trace)"));
-    check("the info panel lists its incoming lines", await page.evaluate(`!document.getElementById("info").hidden && document.querySelectorAll("#info table")[1].rows.length === 8`));
-    await sleep(200);
-    await screenshot(page, "trace.png");
-    await key(page, "Escape", "Escape");
-
-    // the largest q of layer 1 on the front sheet, then the largest attention weight of that layer
-    const strongest = async (row) => page.evaluate(`(() => {
-      const { graph, selected } = window.tn.state;
-      const r = graph.rows.find((row) => row.key === "${row}" && row.layer === 0);
-      let best = -1;
-      for (let u = 0; u < r.width; u++) {
-        const n = window.tn.find("${row}", 0, selected, u);
-        if (!graph.neurons.present[n]) continue;
-        if (best < 0 || Math.abs(graph.neurons.value[n]) > Math.abs(graph.neurons.value[best])) best = n;
-      }
-      return { n: best, at: window.tn.screenOf(best) };
-    })()`);
-    const q = await strongest("q");
-    await click(page, q.at.x, q.at.y);
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1400, y: 880 });
-    check("clicking a q neuron traces it", await page.evaluate(`window.tn.state.trace === ${q.n}`), await page.evaluate("String(window.tn.state.trace)"));
-    await sleep(200);
-    await screenshot(page, "trace-q.png");
-    await key(page, "Escape", "Escape");
-    const weight = await strongest("weights");
-    await click(page, weight.at.x, weight.at.y);
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1400, y: 880 });
-    check("an attention neuron's panel shows its score and its 8 terms", await page.evaluate(`window.tn.state.trace === ${weight.n}
-      && document.getElementById("info").textContent.includes("softmax of")
-      && document.querySelectorAll("#info table")[1].rows.length === 8`), await page.evaluate("document.getElementById('info').textContent"));
-    await sleep(200);
-    await screenshot(page, "trace-attention.png");
-    await key(page, "Escape", "Escape");
-    check("Escape clears the trace", await page.evaluate(`window.tn.state.trace === -1 && document.getElementById("info").hidden`));
-
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: target.at.x, y: target.at.y });
-    await sleep(150);
-    check("hovering a neuron shows its name and value", await page.evaluate(`!document.getElementById("tip").hidden && document.getElementById("tip").textContent.includes("MLP hidden")`));
-    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1400, y: 880 });
-
-    await key(page, "ArrowLeft", "ArrowLeft");
-    check("Left selects the previous token", await page.evaluate("window.tn.state.selected === 12"));
-    await key(page, "ArrowRight", "ArrowRight");
-    check("Right selects the next token", await page.evaluate("window.tn.state.selected === 13"));
-
-    await key(page, "3", "Digit3");
-    await settle(page);
-    check("key 3 opens the Tokens view", await page.evaluate("window.tn.state.view === 'tokens'"));
-    await screenshot(page, "tokens.png");
-    const word = await page.evaluate(`(() => {
-      const el = [...document.querySelectorAll(".label.word")].find((label) => label.textContent === "fox" && label.style.visibility !== "hidden");
-      if (!el) return null;
-      const box = el.getBoundingClientRect();
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    })()`);
-    if (word) await click(page, word.x, word.y);
-    check("clicking a word under a sheet selects it", await page.evaluate("window.tn.state.selected === 8"));
-
-    // Generation: drag the slider through the story's continuation, then through <bos>'s.
-    await key(page, "2", "Digit2");
-    await settle(page);
-    const story = await page.evaluate(`(() => ({ steps: Number(document.getElementById("step").max), facts: document.getElementById("counts").textContent }))()`);
-    check("the story prompt takes 11 steps", story.steps === 11, String(story.steps));
-    await walkSteps(page, check, "story", [2, 5], "stack");
-    const facts_mid = await page.evaluate(`document.getElementById("counts").textContent`);
-    check("the header counts follow the step", facts_mid !== story.facts && facts_mid.includes(`${neuronsOf(18).toLocaleString("en-US")} neurons`), facts_mid);
-    await key(page, "1", "Digit1");
-    await settle(page);
-    await screenshot(page, "gen-story-diagram-mid.png");
-    await key(page, "3", "Digit3");
-    await settle(page);
-    await screenshot(page, "gen-story-tokens-mid.png");
-    await walkSteps(page, check, "story", [11], "tokens");
-    await key(page, "2", "Digit2");
-    await settle(page);
-    await screenshot(page, "gen-story-stack-last.png");
-    check("the last step shows all 24 sheets", await page.evaluate(`document.getElementById("counts").textContent.includes("${neuronsOf(24).toLocaleString("en-US")} neurons")`));
-    await key(page, " ", "Space");
-    check("Space replays the sweep of the current step only", await page.evaluate("window.tn.shared.uSweepFrom.value === 23 && window.tn.moving()"));
-    await settle(page);
-    await dragSlider(page, 3);
-    check("moving back hides sheets without a sweep", await page.evaluate("window.tn.state.shown === 16 && window.tn.shared.uFront.value === 1e6"));
-    await dragSlider(page, 11);
-    await settle(page);
-    for (const [width, height] of [[1440, 900], [1366, 768]]) {
-      await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-      await page.evaluate("window.dispatchEvent(new Event('resize'))");
-      await sleep(300);
-      const fit = await page.evaluate(`(() => {
-        const strip = document.getElementById("steps").getBoundingClientRect();
-        const legend = document.getElementById("legend").getBoundingClientRect();
-        return { left: strip.left, right: strip.right, legend: legend.right, top: strip.top, legend_top: legend.top };
-      })()`);
-      check(`at ${width} px the 24-token strip fits beside the legend`, fit.left > fit.legend + 8 && fit.right < width - 8, JSON.stringify(fit));
-      await screenshot(page, `gen-story-last-${width}.png`);
-    }
-    await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await page.evaluate("window.dispatchEvent(new Event('resize'))");
-
-    const refused = await page.evaluate(`(() => {
-      const before = window.tn.state.graph;
-      const ok = window.tn.type("the purple cat");
-      return !ok && window.tn.state.graph === before && document.getElementById("status").textContent.includes("purple");
-    })()`);
-    check("unknown words are listed and nothing is rebuilt", refused);
-    check("prompts over 24 tokens are refused", await page.evaluate(`!window.tn.type("the red cat sat . ".repeat(5))`));
-    check("the <bos> preset starts at one sheet, step 1 of 24", await page.evaluate(`window.tn.type("<bos>") && window.tn.state.shown === 1
-      && document.getElementById("step-count").textContent === "step 1 of 24"`));
-    await settle(page);
-    await walkSteps(page, check, "<bos>", [4, 11], "stack");
-    await key(page, "3", "Digit3");
-    await settle(page);
-    await screenshot(page, "gen-bos-tokens-mid.png");
-    await walkSteps(page, check, "<bos>", [24], "tokens");
-    await key(page, "2", "Digit2");
-    await settle(page);
-    await screenshot(page, "gen-bos-stack-last.png");
-    const times_full = await page.evaluate("window.tn.frameTimes(3000)");
-    logFrames("24 tokens, Stack view", times_full);
-
-    check("a 21-token prompt builds", await page.evaluate(`window.tn.type(${JSON.stringify(LongPrompt)}) && window.tn.state.shown === 21`));
-    await settle(page);
-    await screenshot(page, "stack-21.png");
-    logFrames("21 tokens, Stack view", await page.evaluate("window.tn.frameTimes(3000)"));
-    await key(page, "3", "Digit3");
-    await settle(page);
-    await screenshot(page, "tokens-21.png");
-
-    check("no console errors or uncaught exceptions", page.errors.length === 0, page.errors.slice(0, 3).join(" | "));
+    check("no console errors or uncaught exceptions", page.errors.length === 0, page.errors.slice(0, 3));
     const external = page.requests.filter((url) => !url.startsWith("file:") && !url.startsWith("data:") && url !== "about:blank");
-    check("no network requests", external.length === 0, external.slice(0, 3).join(" "));
+    check("no network requests", external.length === 0, external.slice(0, 3));
   } finally {
     socket.close();
     browser.kill();
     await sleep(500);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
-  const failed = checks.filter((c) => !c.ok);
-  for (const c of failed) console.log(`FAIL  ${c.name}${c.detail ? `  (${c.detail})` : ""}`);
-  console.log(`${checks.length - failed.length} of ${checks.length} smoke checks passed; screenshots in ${path.relative(Root, ShotDir)}`);
-  process.exitCode = failed.length ? 1 : 0;
+  console.log(`${passed} of ${passed + failed} smoke checks passed; screenshots in ${path.relative(Root, ShotDir)}`);
+  process.exitCode = failed ? 1 : 0;
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+await main();

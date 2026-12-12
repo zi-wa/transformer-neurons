@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildLayout } from "../src/layout.js";
+import { findRow } from "../src/rows.js";
 import { Weights } from "./model.js";
 
 const cfg = Weights.config;
@@ -43,13 +44,13 @@ for (const n_tok of [1, 14, cfg.t_max]) {
 
   test(`${n_tok} tokens: heads sit directly above v and the MLP hidden row is the widest`, () => {
     for (let l = 0; l < cfg.n_layer; l++) {
-      const v = layout.rows.find((row) => row.key === "v" && row.layer === l);
-      const heads = layout.rows.find((row) => row.key === "heads" && row.layer === l);
+      const v = findRow(layout.rows, "v", l);
+      const heads = findRow(layout.rows, "heads", l);
       assert.deepEqual([...heads.xs], [...v.xs]);
       assert.ok(heads.y > v.y);
     }
     const span = (row) => row.xs[row.width - 1] - row.xs[0];
-    const hidden = layout.rows.find((row) => row.key === "hidden");
+    const hidden = findRow(layout.rows, "hidden", 0);
     for (const row of layout.rows) if (row.key !== "hidden") assert.ok(span(row) < span(hidden), row.key);
   });
 }
